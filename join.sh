@@ -16,14 +16,24 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 mkdir -p parts out
 built=0
+blocks=0
 
 probe() { ffprobe -v error -select_streams "$1" -show_entries "stream=$2" -of csv=p=0 "$3" | head -n 1; }
 
 build() {
   local name="$1"; shift
   local count=$#
+  blocks=$((blocks + 1))
+  # Nothing read from the list is ever printed unless it has been checked first: a line that is
+  # not what it should be could be (part of) a clip address, and the log of this repo is public.
+  if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "::error::block $blocks of the list: its first line is not a file name (letters, digits, dot, dash)"; exit 1
+  fi
+  # GitHub hides every line of the secret in the log, the file names included, so the name is
+  # printed with spaces in place of its dashes.
+  local label="${name//-/ }"
   if [ "$count" -eq 0 ]; then
-    echo "::error::$name has no clip address"; exit 1
+    echo "::error::block $blocks ($label) has no clip address"; exit 1
   fi
   if [ -n "$ONLY" ] && ! grep -qw -- "$name" <<<"$ONLY"; then
     return
@@ -32,10 +42,13 @@ build() {
   local files=() i=0 url f
   for url in "$@"; do
     i=$((i + 1))
+    if [[ "$url" != https://* ]]; then
+      echo "::error::block $blocks ($label), part $i: the line is not an https address"; exit 1
+    fi
     echo "::add-mask::$url"
     f="parts/${name}-part${i}.mp4"
-    if ! curl -fsSL --retry 3 --retry-delay 5 -o "$f" "$url"; then
-      echo "::error::$name: part $i could not be downloaded"; exit 1
+    if ! curl -fsSL --retry 3 --retry-delay 5 -o "$f" "$url" </dev/null; then
+      echo "::error::$label: part $i could not be downloaded"; exit 1
     fi
     files+=("$f")
   done
@@ -52,7 +65,7 @@ build() {
     local inputs=() filter="" idx
     for idx in "${!files[@]}"; do
       if [ -z "$(probe a:0 codec_name "${files[$idx]}")" ]; then
-        echo "::error::$name: part $((idx + 1)) has no sound, so it cannot be joined"; exit 1
+        echo "::error::$label: part $((idx + 1)) has no sound, so it cannot be joined"; exit 1
       fi
       inputs+=(-i "${files[$idx]}")
       filter+="[${idx}:v:0]fps=${fps},scale=${w}:${h},setsar=1,format=yuv420p[v${idx}];"
@@ -62,7 +75,9 @@ build() {
       filter+="[v${idx}][a${idx}]"
     done
     filter+="concat=n=${count}:v=1:a=1[v][a]"
-    ffmpeg -hide_banner -loglevel error -y "${inputs[@]}" -filter_complex "$filter" \
+    # -nostdin: without it ffmpeg reads the keyboard input, which here is the rest of the clip
+    # list, and the episodes after the first one were lost (the first run, 2026-11-22).
+    ffmpeg -nostdin -hide_banner -loglevel error -y "${inputs[@]}" -filter_complex "$filter" \
       -map "[v]" -map "[a]" \
       -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p \
       -c:a aac -b:a 192k -movflags +faststart "$out"
@@ -71,8 +86,8 @@ build() {
   local seconds size
   seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")
   size=$(du -h "$out" | cut -f1)
-  printf '%s: %s part(s), %.1f s, %s\n' "$name" "$count" "$seconds" "$size"
-  printf '| %s | %s | %.1f s | %s |\n' "$name" "$count" "$seconds" "$size" >>"$SUMMARY"
+  printf '%s: %s part(s), %.1f s, %s\n' "$label" "$count" "$seconds" "$size"
+  printf '| %s | %s | %.1f s | %s |\n' "$label" "$count" "$seconds" "$size" >>"$SUMMARY"
   built=$((built + 1))
 }
 
@@ -81,15 +96,17 @@ build() {
   echo "|---|---|---|---|"
 } >>"$SUMMARY"
 
+# The list is read on its own channel (3), so that no program started inside the loop can take
+# lines from it.
 block=()
-while IFS= read -r line || [ -n "$line" ]; do
+while IFS= read -r -u 3 line || [ -n "$line" ]; do
   line="${line%$'\r'}"
   if [ -z "$line" ]; then
     if [ "${#block[@]}" -gt 0 ]; then build "${block[@]}"; block=(); fi
   else
     block+=("$line")
   fi
-done <<<"$CLIPS"
+done 3<<<"$CLIPS"
 if [ "${#block[@]}" -gt 0 ]; then build "${block[@]}"; fi
 
 if [ "$built" -eq 0 ]; then
