@@ -1,0 +1,44 @@
+name: Join the episode parts
+
+# Joins the parts of each Fazenda Cogumelo episode into one video (join.sh, ffmpeg), here on GitHub
+# because the owner wants nothing run on their PC. The clips' addresses are in the repository
+# secret CLIPS, never in the code. The joined videos leave as the run's artifact "episodes", kept
+# for 3 days; nothing is committed back.
+#
+#   gh workflow run join-episodes.yml
+#   gh workflow run join-episodes.yml -f only="ep08-confissao-no-corredor ep10-acusacao"
+#   gh run download <run id> -n episodes -D <folder>
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Only these episodes, by file name, separated by spaces (empty = all of them)'
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  join:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -1
+      - name: Join
+        env:
+          CLIPS: ${{ secrets.CLIPS }}
+          ONLY: ${{ inputs.only }}
+        run: bash join.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: episodes
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
