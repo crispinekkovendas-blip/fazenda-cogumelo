@@ -181,8 +181,8 @@ build() {
     # list, and the episodes after the first one were lost (the first run, 2026-11-22).
     ffmpeg -nostdin -hide_banner -loglevel error -y "${inputs[@]}" -filter_complex "$filter" \
       -map "[v]" -map "[a]" \
-      -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p \
-      -c:a aac -b:a 192k -movflags +faststart "$out"
+      -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p \
+      -c:a aac -b:a 320k -movflags +faststart "$out"
   fi
 
   local seconds size
